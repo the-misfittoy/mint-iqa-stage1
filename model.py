@@ -186,6 +186,9 @@ def build_stage1_model(
             # Freeze Q-Former (matches original MINTqformer1 line 69) while keeping query_tokens trainable
             for p in self.blip2.qformer.parameters():
                 p.requires_grad = False
+            if hasattr(self.blip2, "embeddings"):
+                for p in self.blip2.embeddings.parameters():
+                    p.requires_grad = False
             self.blip2.query_tokens.requires_grad = True
 
             # Freeze unused retrieval/ITM heads so AdamW only updates active parameters
@@ -209,10 +212,22 @@ def build_stage1_model(
             query_atts = torch.ones(query_tokens.size()[:-1], dtype=torch.long, device=img.device)
             attention_mask_all = torch.cat([query_atts, attention_mask], dim=1)  # [B, 32 + L]
 
+            emb_layer = getattr(self.blip2, "embeddings", None)
+            if emb_layer is None:
+                emb_layer = getattr(self.blip2.qformer, "embeddings", None)
+            if emb_layer is None:
+                raise RuntimeError(
+                    f"Could not find text embeddings module on {type(self.blip2).__name__}; "
+                    f"available modules: {list(self.blip2._modules.keys())}"
+                )
+
+            # Build combined [query_tokens, text_embeddings] sequence of length [B, 32 + L, 768]
+            # so transformers v5 Blip2QFormerModel matches attention_mask_all ([B, 32 + L]).
+            combined_embeds = emb_layer(input_ids=input_ids, query_embeds=query_tokens)  # [B, 32 + L, 768]
+
             qformer_outputs = self.blip2.qformer(
-                input_ids=input_ids,
+                query_embeds=combined_embeds,
                 attention_mask=attention_mask_all,
-                query_embeds=query_tokens,
                 encoder_hidden_states=image_embeds,
                 encoder_attention_mask=image_atts,
                 return_dict=True,
