@@ -233,6 +233,12 @@ def build_tokenizer_fn(backbone: str, clip_model: str, bert_tokenizer: str, max_
         tok = CLIPTokenizer.from_pretrained(clip_model)
         return _make_torch_tokenizer_fn(tok, max_len=max_len)
 
+    if backbone == "blip2_qformer":
+        from transformers import BertTokenizer
+
+        tok = BertTokenizer.from_pretrained(bert_tokenizer)
+        return _make_torch_tokenizer_fn(tok, max_len=max_len)
+
     if backbone == "mint_qformer":
         from transformers import BertTokenizer
 

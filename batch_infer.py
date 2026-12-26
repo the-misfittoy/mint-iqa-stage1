@@ -70,6 +70,7 @@ def main() -> None:
     model = build_stage1_model(
         backbone=args.backbone,
         clip_model=args.clip_model,
+        blip2_model=args.blip2_model,
         freeze_backbone=True,
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,

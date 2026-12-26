@@ -77,12 +77,19 @@ def build_train_parser() -> argparse.ArgumentParser:
         "--backbone",
         type=str,
         default="clip_mlp",
-        choices=["dummy", "clip_mlp", "mint_qformer"],
+        choices=["dummy", "clip_mlp", "blip2_qformer", "mint_qformer"],
         help=(
             "'dummy': tiny CNN+embedding for fast CPU smoke tests; "
-            "'clip_mlp': lightweight CLIP + nonlinear MLP heads (recommended baseline); "
-            "'mint_qformer': wrapper around original MINTqformer1 with fixed heads."
+            "'clip_mlp': lightweight CLIP + nonlinear MLP heads (fast baseline); "
+            "'blip2_qformer': exact MINTqformer1 architecture (EVA-CLIP-g + BLIP-2 Q-Former) via native HuggingFace (no LAVIS!); "
+            "'mint_qformer': legacy wrapper around original MINT-IQA MINTqformer1 (requires LAVIS)."
         ),
+    )
+    parser.add_argument(
+        "--blip2_model",
+        type=str,
+        default="Salesforce/blip2-itm-vit-g",
+        help="HuggingFace BLIP-2 ITM model ID used when --backbone blip2_qformer.",
     )
     parser.add_argument(
         "--clip_model",
@@ -141,7 +148,8 @@ def build_infer_parser() -> argparse.ArgumentParser:
         help="Default prompt used for single image or folder inference (ignored if JSON provides 'prompt').",
     )
     parser.add_argument("--checkpoint", type=str, default=None, help="Path to trained best.pt checkpoint.")
-    parser.add_argument("--backbone", type=str, default="clip_mlp", choices=["dummy", "clip_mlp", "mint_qformer"])
+    parser.add_argument("--backbone", type=str, default="clip_mlp", choices=["dummy", "clip_mlp", "blip2_qformer", "mint_qformer"])
+    parser.add_argument("--blip2_model", type=str, default="Salesforce/blip2-itm-vit-g")
     parser.add_argument("--clip_model", type=str, default="openai/clip-vit-base-patch32")
     parser.add_argument("--hidden_dim", type=int, default=128)
     parser.add_argument("--dropout", type=float, default=0.1)

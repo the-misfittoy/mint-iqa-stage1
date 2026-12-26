@@ -46,6 +46,7 @@ def unpack_mint_batch(batch_data: Dict[str, object], device) -> Dict[str, object
 def build_stage1_model(
     backbone: str = "clip_mlp",
     clip_model: str = "openai/clip-vit-base-patch32",
+    blip2_model: str = "Salesforce/blip2-itm-vit-g",
     freeze_backbone: bool = True,
     hidden_dim: int = 128,
     dropout: float = 0.1,
@@ -152,6 +153,74 @@ def build_stage1_model(
             fused = torch.cat([img_feat, txt_feat, img_feat * txt_feat], dim=-1)  # [B, 3D]
             return self.heads(fused)  # [B, 3]
 
+    class Blip2QformerStage1Model(nn.Module):
+        """Native HuggingFace implementation of MINTqformer1 (EVA-CLIP-g + BLIP-2 Q-Former).
+
+        Uses `Salesforce/blip2-itm-vit-g` (NO LAVIS dependency!) so it runs cleanly on
+        modern Python/PyTorch/transformers while matching MINT-IQA's exact Stage 1 design:
+          - EVA-CLIP-g vision backbone (39 layers, hidden 1408, patch 14) with `fix_rate`
+          - BLIP-2 Q-Former (12 layers, hidden 768, 32 learned query tokens, cross-attn)
+          - Fixed nonlinear GELU + Dropout scoring heads for (quality, authenticity, correspondence)
+        """
+
+        def __init__(self, model_name: str, hidden: int, drop: float, rate: float) -> None:
+            super().__init__()
+            from transformers import Blip2ForImageTextRetrieval
+
+            self.blip2 = Blip2ForImageTextRetrieval.from_pretrained(model_name)
+
+            # Apply MINT-IQA's `fix_rate` to EVA-CLIP-g vision encoder layers
+            if hasattr(self.blip2.vision_model, "embeddings"):
+                for p in self.blip2.vision_model.embeddings.parameters():
+                    p.requires_grad = False
+            layers = self.blip2.vision_model.encoder.layers
+            n_freeze = int(len(layers) * rate)
+            for layer in layers[:n_freeze]:
+                for p in layer.parameters():
+                    p.requires_grad = False
+            print(
+                f"BLIP-2 EVA-CLIP-g: froze {n_freeze}/{len(layers)} encoder layers "
+                f"(fix_rate={rate}); training top {len(layers) - n_freeze} layers + query_tokens + heads."
+            )
+
+            # Freeze Q-Former (matches original MINTqformer1 line 69) while keeping query_tokens trainable
+            for p in self.blip2.qformer.parameters():
+                p.requires_grad = False
+            self.blip2.query_tokens.requires_grad = True
+
+            # Freeze unused retrieval/ITM heads so AdamW only updates active parameters
+            for unused_attr in ("vision_projection", "text_projection", "itm_head", "temp"):
+                obj = getattr(self.blip2, unused_attr, None)
+                if isinstance(obj, nn.Module):
+                    for p in obj.parameters():
+                        p.requires_grad = False
+                elif isinstance(obj, nn.Parameter):
+                    obj.requires_grad = False
+
+            q_hidden = self.blip2.qformer.config.hidden_size
+            self.heads = ThreePerspectiveHeads(q_hidden, hidden, drop)
+
+        def forward(self, img: torch.Tensor, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
+            vision_outputs = self.blip2.vision_model(pixel_values=img, return_dict=True)
+            image_embeds = vision_outputs.last_hidden_state  # [B, 257, 1408]
+            image_atts = torch.ones(image_embeds.size()[:-1], dtype=torch.long, device=img.device)
+
+            query_tokens = self.blip2.query_tokens.expand(img.shape[0], -1, -1)  # [B, 32, 768]
+            query_atts = torch.ones(query_tokens.size()[:-1], dtype=torch.long, device=img.device)
+            attention_mask_all = torch.cat([query_atts, attention_mask], dim=1)  # [B, 32 + L]
+
+            qformer_outputs = self.blip2.qformer(
+                input_ids=input_ids,
+                attention_mask=attention_mask_all,
+                query_embeds=query_tokens,
+                encoder_hidden_states=image_embeds,
+                encoder_attention_mask=image_atts,
+                return_dict=True,
+            )
+            vl_embeddings = qformer_outputs.last_hidden_state[:, : query_tokens.size(1), :]  # [B, 32, 768]
+            pooled = vl_embeddings.mean(dim=1)  # [B, 768]
+            return self.heads(pooled)  # [B, 3]
+
     class MintQformerStage1Wrapper(nn.Module):
         """Wraps original MINT-IQA/models/MINT_Qformers.py:MINTqformer1 with fixed nonlinear heads.
 
@@ -219,6 +288,8 @@ def build_stage1_model(
         return DummyStage1Model(hidden=hidden_dim, drop=dropout)
     if backbone == "clip_mlp":
         return ClipMLPStage1Model(model_name=clip_model, freeze=freeze_backbone, hidden=hidden_dim, drop=dropout)
+    if backbone == "blip2_qformer":
+        return Blip2QformerStage1Model(model_name=blip2_model, hidden=hidden_dim, drop=dropout, rate=fix_rate)
     if backbone == "mint_qformer":
         if not mint_repo_dir:
             mint_repo_dir = str(Path(__file__).resolve().parent.parent / "MINT-IQA")

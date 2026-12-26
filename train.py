@@ -126,7 +126,7 @@ def main() -> None:
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    extra = f" | fix_rate={args.fix_rate}" if args.backbone == "mint_qformer" else ""
+    extra = f" | fix_rate={args.fix_rate}" if args.backbone in ("mint_qformer", "blip2_qformer") else ""
     print(f"Device: {device} | Backbone: {args.backbone}{extra} | Batch size: {args.batch_size} | AMP: {args.amp}")
 
     train_records, train_mode = parse_records(
@@ -184,6 +184,7 @@ def main() -> None:
     model = build_stage1_model(
         backbone=args.backbone,
         clip_model=args.clip_model,
+        blip2_model=args.blip2_model,
         freeze_backbone=args.freeze_backbone,
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,
@@ -248,6 +249,7 @@ def main() -> None:
                     "epoch": epoch,
                     "backbone": args.backbone,
                     "clip_model": args.clip_model,
+                    "blip2_model": args.blip2_model,
                     "bert_tokenizer": args.bert_tokenizer,
                     "fix_rate": args.fix_rate,
                     "hidden_dim": args.hidden_dim,
