@@ -127,9 +127,23 @@ def build_stage1_model(
             # Fuse: [image_emb, text_emb, elementwise product] -> captures alignment + visual quality
             self.heads = ThreePerspectiveHeads(proj_dim * 3, hidden, drop)
 
+        @staticmethod
+        def _unwrap_feature_tensor(out: object, projection=None) -> torch.Tensor:
+            """Extract projected [B, D] tensor across transformers v4 (Tensor) and v5 (ModelOutput)."""
+            if isinstance(out, torch.Tensor):
+                return out
+            feat = getattr(out, "pooler_output", None)
+            if feat is None:
+                feat = out[0]
+            if projection is not None and feat.shape[-1] != projection.out_features:
+                feat = projection(feat)
+            return feat
+
         def forward(self, img: torch.Tensor, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
-            img_feat = self.clip.get_image_features(pixel_values=img)  # [B, D]
-            txt_feat = self.clip.get_text_features(input_ids=input_ids, attention_mask=attention_mask)  # [B, D]
+            img_out = self.clip.get_image_features(pixel_values=img)  # [B, D] or BaseModelOutputWithPooling
+            txt_out = self.clip.get_text_features(input_ids=input_ids, attention_mask=attention_mask)  # [B, D] or ModelOutput
+            img_feat = self._unwrap_feature_tensor(img_out, getattr(self.clip, "visual_projection", None))
+            txt_feat = self._unwrap_feature_tensor(txt_out, getattr(self.clip, "text_projection", None))
             # L2-normalize before fusion so scale matches cosine similarity geometry
             img_feat = img_feat / img_feat.norm(dim=-1, keepdim=True).clamp_min(1e-6)
             txt_feat = txt_feat / txt_feat.norm(dim=-1, keepdim=True).clamp_min(1e-6)
