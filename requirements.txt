@@ -1,0 +1,10 @@
+# Core dependencies for MINT-IQA Stage 1 (clip_mlp & dummy backbones)
+# Note: On Kaggle or Google Colab, torch, numpy, scipy, and Pillow are usually
+# pre-installed. You only need to install missing packages (e.g. transformers).
+torch>=2.0.0
+numpy>=1.24.0
+scipy>=1.10.0
+Pillow>=9.5.0
+transformers>=4.30.0
+safetensors>=0.4.0
+huggingface-hub>=0.20.0

@@ -1,0 +1,42 @@
+# Byte-compiled / Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Jupyter / Kaggle checkpoints
+.ipynb_checkpoints/
+
+# Training outputs, checkpoints, logs, and exported predictions
+outputs/
+checkpoints/
+logs/
+wandb/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.csv
+history.json
+preds*.json
+predictions*.json
+
+# Local datasets (keep large images/datasets out of git)
+data/
+datasets/
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
