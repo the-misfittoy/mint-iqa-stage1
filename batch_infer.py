@@ -74,6 +74,7 @@ def main() -> None:
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,
         mint_repo_dir=args.mint_repo_dir,
+        bert_tokenizer=args.bert_tokenizer,
         fix_rate=args.fix_rate,
     ).to(device)
 

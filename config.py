@@ -111,6 +111,7 @@ def build_train_parser() -> argparse.ArgumentParser:
     parser.add_argument("--num_workers", type=int, default=0, help="DataLoader workers (keep 0 on Windows CPU).")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
     parser.add_argument("--device", type=str, default="auto", help="'auto', 'cpu', 'cuda:0', etc.")
+    parser.add_argument("--amp", action="store_true", help="Enable FP16 mixed precision on CUDA to halve VRAM and speed up EVA-CLIP-g.")
     parser.add_argument("--max_samples", type=int, default=None, help="Optional cap on samples for quick debugging.")
 
     return parser

@@ -17,6 +17,7 @@ Three swappable backbones:
 from __future__ import annotations
 
 import sys
+import types
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -49,6 +50,7 @@ def build_stage1_model(
     hidden_dim: int = 128,
     dropout: float = 0.1,
     mint_repo_dir: Optional[str] = None,
+    bert_tokenizer: str = "bert-base-uncased",
     fix_rate: float = 0.6,
 ):
     """Instantiate a Stage 1 multi-perspective scoring model returning shape [B, 3]."""
@@ -151,21 +153,56 @@ def build_stage1_model(
             return self.heads(fused)  # [B, 3]
 
     class MintQformerStage1Wrapper(nn.Module):
-        """Wraps original MINT-IQA/models/MINT_Qformers.py:MINTqformer1 with fixed nonlinear heads."""
+        """Wraps original MINT-IQA/models/MINT_Qformers.py:MINTqformer1 with fixed nonlinear heads.
 
-        def __init__(self, repo_dir: str, hidden: int, drop: float, rate: float) -> None:
+        Injects lightweight `config.options` / `config.options_infer` shims before importing
+        so the original repo's import-time `parser.parse_args()` and hardcoded `/DATA/...`
+        paths never crash or override our CLI settings (without modifying `MINT-IQA/`).
+        """
+
+        def __init__(self, repo_dir: str, hidden: int, drop: float, rate: float, tokenizer_name: str) -> None:
             super().__init__()
             repo_path = Path(repo_dir).resolve()
             if str(repo_path) not in sys.path:
                 sys.path.insert(0, str(repo_path))
-            # Original MINT_Qformers reads `opts.fix_rate` globally; ensure attribute exists.
-            import config.options as orig_opts
 
-            orig_opts.opts.fix_rate = rate
+            # Stub config.options and config.options_infer to avoid parse_args() conflicts
+            # and hardcoded author paths inside MINT-IQA/models/blip2r.py.
+            shim_opts = types.SimpleNamespace(
+                fix_rate=rate,
+                tokenizer=tokenizer_name,
+                llm="vicuna-7b-v1.1",
+            )
+            config_pkg = types.ModuleType("config")
+            config_pkg.__path__ = [str(repo_path / "config")]
+            options_mod = types.ModuleType("config.options")
+            options_mod.opts = shim_opts
+            options_mod.config = {}
+            options_infer_mod = types.ModuleType("config.options_infer")
+            options_infer_mod.opts = shim_opts
+
+            sys.modules["config"] = config_pkg
+            sys.modules["config.options"] = options_mod
+            sys.modules["config.options_infer"] = options_infer_mod
+
             from models.MINT_Qformers import MINTqformer1
 
             self.qformer1 = MINTqformer1()
+            # Ensure [ENC] added by stage1_reimpl.dataset.build_tokenizer_fn is in Q-Former embeddings
+            self.qformer1.tokenizer.add_special_tokens({"additional_special_tokens": ["[ENC]"]})
+            target_vocab = len(self.qformer1.tokenizer)
+            if self.qformer1.Qformer.get_input_embeddings().num_embeddings < target_vocab:
+                self.qformer1.Qformer.resize_token_embeddings(target_vocab)
+
             q_hidden = self.qformer1.Qformer.config.hidden_size
+            # Freeze unused original linear heads/projections so AdamW only updates active layers
+            for unused_attr in ("quality1", "quality2", "quality3", "vision_proj", "text_proj"):
+                mod = getattr(self.qformer1, unused_attr, None)
+                if mod is not None:
+                    for p in mod.parameters():
+                        p.requires_grad = False
+            if hasattr(self.qformer1, "temp") and isinstance(self.qformer1.temp, nn.Parameter):
+                self.qformer1.temp.requires_grad = False
             # Replace linear-only heads with fixed nonlinear GELU+Dropout heads
             self.heads = ThreePerspectiveHeads(q_hidden, hidden, drop)
 
@@ -185,6 +222,12 @@ def build_stage1_model(
     if backbone == "mint_qformer":
         if not mint_repo_dir:
             mint_repo_dir = str(Path(__file__).resolve().parent.parent / "MINT-IQA")
-        return MintQformerStage1Wrapper(repo_dir=mint_repo_dir, hidden=hidden_dim, drop=dropout, rate=fix_rate)
+        return MintQformerStage1Wrapper(
+            repo_dir=mint_repo_dir,
+            hidden=hidden_dim,
+            drop=dropout,
+            rate=fix_rate,
+            tokenizer_name=bert_tokenizer,
+        )
 
     raise ValueError(f"Unknown backbone: {backbone}")

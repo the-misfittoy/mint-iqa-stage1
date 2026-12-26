@@ -50,12 +50,15 @@ def run_epoch(
     optimizer=None,
     scheduler=None,
     accumulation_steps: int = 1,
+    use_amp: bool = False,
+    scaler=None,
 ) -> Tuple[float, Dict[str, object]]:
     """Run one training or evaluation epoch and return (mean_loss, correlation_metrics)."""
     import torch
 
     is_train = optimizer is not None
     model.train(is_train)
+    amp_enabled = bool(use_amp and device.type == "cuda")
 
     total_loss = 0.0
     num_batches = 0
@@ -75,23 +78,34 @@ def run_epoch(
             targets = batch["targets"].to(device)  # [B, 3]
             score_mask = batch["score_mask"].to(device)  # [B, 3]
 
-            preds = model(img, input_ids, attention_mask)  # [B, 3]
-            loss = masked_l1_loss(preds, targets, score_mask)
+            with torch.amp.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
+                preds = model(img, input_ids, attention_mask)  # [B, 3]
+                loss = masked_l1_loss(preds.float(), targets.float(), score_mask.float())
 
             if is_train:
-                (loss / accumulation_steps).backward()
+                scaled_loss = loss / accumulation_steps
+                if scaler is not None and amp_enabled:
+                    scaler.scale(scaled_loss).backward()
+                else:
+                    scaled_loss.backward()
                 if step % accumulation_steps == 0 or step == len(loader):
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-                    optimizer.step()
+                    if scaler is not None and amp_enabled:
+                        scaler.unscale_(optimizer)
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                        scaler.step(optimizer)
+                        scaler.update()
+                    else:
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                        optimizer.step()
                     optimizer.zero_grad()
                     if scheduler is not None:
                         scheduler.step()
 
             total_loss += float(loss.detach().cpu().item())
             num_batches += 1
-            all_targets.append(targets.detach().cpu().numpy())
-            all_preds.append(preds.detach().cpu().numpy())
-            all_masks.append(score_mask.detach().cpu().numpy())
+            all_targets.append(targets.detach().float().cpu().numpy())
+            all_preds.append(preds.detach().float().cpu().numpy())
+            all_masks.append(score_mask.detach().float().cpu().numpy())
 
     mean_loss = total_loss / max(num_batches, 1)
     metrics = evaluate_predictions(
@@ -112,7 +126,8 @@ def main() -> None:
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Device: {device} | Backbone: {args.backbone} | Batch size: {args.batch_size}")
+    extra = f" | fix_rate={args.fix_rate}" if args.backbone == "mint_qformer" else ""
+    print(f"Device: {device} | Backbone: {args.backbone}{extra} | Batch size: {args.batch_size} | AMP: {args.amp}")
 
     train_records, train_mode = parse_records(
         args.train_json,
@@ -173,6 +188,7 @@ def main() -> None:
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,
         mint_repo_dir=args.mint_repo_dir,
+        bert_tokenizer=args.bert_tokenizer,
         fix_rate=args.fix_rate,
     ).to(device)
 
@@ -187,6 +203,8 @@ def main() -> None:
         optimizer,
         T_max=max(1, args.epochs * steps_per_epoch),
     )
+    amp_enabled = bool(args.amp and device.type == "cuda")
+    scaler = torch.amp.GradScaler("cuda", enabled=amp_enabled) if amp_enabled else None
 
     best_score = -float("inf")
     history = []
@@ -199,6 +217,8 @@ def main() -> None:
             optimizer=optimizer,
             scheduler=scheduler,
             accumulation_steps=args.accumulation_steps,
+            use_amp=amp_enabled,
+            scaler=scaler,
         )
         log_entry = {
             "epoch": epoch,
@@ -209,7 +229,7 @@ def main() -> None:
 
         current_key = -train_loss
         if val_loader is not None:
-            val_loss, val_metrics = run_epoch(model, val_loader, device=device)
+            val_loss, val_metrics = run_epoch(model, val_loader, device=device, use_amp=amp_enabled)
             log_entry["val_loss"] = val_loss
             log_entry["val_metrics"] = val_metrics
             print(f"[Epoch {epoch}/{args.epochs}]   Val Loss={val_loss:.4f} | {format_metrics(val_metrics)}")
@@ -228,6 +248,8 @@ def main() -> None:
                     "epoch": epoch,
                     "backbone": args.backbone,
                     "clip_model": args.clip_model,
+                    "bert_tokenizer": args.bert_tokenizer,
+                    "fix_rate": args.fix_rate,
                     "hidden_dim": args.hidden_dim,
                     "dropout": args.dropout,
                     "image_size": args.image_size,
